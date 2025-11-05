@@ -1,0 +1,10 @@
+ollama
+opuslib
+openai-whisper
+numpy
+flask
+flask_socketio
+pysbd
+google-genai
+faster-whisper
+kokoro

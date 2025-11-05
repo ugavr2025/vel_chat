@@ -1,0 +1,581 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>Full Page Canvas AI Chat</title>
+    <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+    <style>
+        /* --- Global Reset & Page Structure --- */
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100vw; /* Full viewport width */
+            height: 100vh; /* Full viewport height - JS will refine #appWrapper for mobile */
+            overflow: hidden; /* Prevent scrollbars on body/html */
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            background-color: #f0f2f5;
+            color: #1c1e21;
+        }
+
+        #appWrapper {
+            height: 100%; /* Fallback, JS will override with window.innerHeight */
+            width: 100%; 
+            display: flex;
+            flex-direction: column;
+            position: relative; 
+            overflow: hidden; /* CRITICAL: Prevents appWrapper itself from scrolling */
+        }
+
+        #statusBar {
+            padding: 0 15px;
+            background-color: #333;
+            color: #fff;
+            font-size: 0.9em;
+            text-align: center;
+            flex-shrink: 0; /* Prevent shrinking */
+            height: 35px;
+            box-sizing: border-box;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 200; 
+        }
+
+        /* --- Drawing Area (Takes Full Space) --- */
+        #drawingArea {
+            flex-grow: 1; /* Takes all space in appWrapper after status bar */
+            display: flex;
+            flex-direction: column; 
+            background-color: #e0e0e0; 
+            overflow: hidden; 
+            min-height: 0; /* ESSENTIAL for flex children that need to shrink */
+        }
+
+        #drawingCanvasContainer {
+            flex-grow: 1; 
+            width: 100%;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            overflow: hidden;
+            background-color: #f4f4f4; 
+            min-height: 0; /* ESSENTIAL */
+        }
+
+        #drawingCanvas {
+            max-width: 100%;
+            max-height: 100%;
+            object-fit: contain; 
+            background-color: #ffffff; 
+        }
+
+        #canvasControls {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 4px 6px; 
+            justify-content: center;
+            align-items: center;
+            flex-shrink: 0; 
+            padding: 8px 5px; 
+            width: 100%;
+            box-sizing: border-box;
+            background-color: rgba(240, 240, 240, 0.9); 
+            backdrop-filter: blur(4px); 
+            border-top: 1px solid rgba(0,0,0,0.08);
+            font-size: 1rem;
+            position: relative; 
+            z-index: 10; 
+        }
+        #canvasControls button, #canvasControls input[type="color"], #canvasControls label {
+            padding: 0.35em 0.5em; border: 1px solid #ccc; border-radius: 4px; cursor: pointer;
+            background-color: #fff; line-height: 1.1; font-size: 0.75em; margin: 2px;
+            box-shadow: 0 1px 2px rgba(0,0,0,0.1);
+        }
+        #canvasControls input[type="color"] { width: 2.2em; height: 1.8em; padding: 1px; }
+        #canvasControls .color-btn { width: 1.6em; height: 1.6em; }
+        #canvasControls .color-btn.active, #canvasControls button.active {
+            border-width: 2px; border-color: #007bff; box-shadow: 0 0 3px rgba(0,123,255,0.4), 0 1px 2px rgba(0,0,0,0.1);
+        }
+        #canvasControls button:disabled { background-color: #e0e0e0; opacity: 0.7; cursor: not-allowed; }
+        #canvasControls label { border: none; background-color: transparent; padding: 0 0.2em; box-shadow: none; }
+        #brushSize { vertical-align: middle; max-width: 80px; height: 1.5em;}
+
+
+        /* --- Slide-Out Chat Panel --- */
+        #chatPanel {
+            position: fixed; 
+            top: 0; 
+            right: 0;
+            width: clamp(280px, 35vw, 400px); 
+            /* height will be set by JavaScript to window.innerHeight */
+            transform: translateX(100%); 
+            transition: transform 0.35s ease-in-out;
+            background-color: #ffffff;
+            box-shadow: -3px 0 15px rgba(0,0,0,0.15);
+            z-index: 1000; 
+            
+            display: flex;
+            flex-direction: column; 
+            box-sizing: border-box; 
+            padding-top: 35px; /* Visual space for the status bar it slides over */
+        }
+        #chatPanel.open {
+            transform: translateX(0); 
+        }
+
+        #chatCloseButton { 
+            position: absolute;
+            top: 5px; /* Relative to chatPanel's content area (after padding-top) */
+            right: 10px;
+            background: none; border: none; font-size: 1.5rem; color: #777;
+            cursor: pointer; padding: 5px; line-height: 1; z-index: 10; 
+        }
+        #chatCloseButton:hover { color: #333; }
+
+        #chatWindow { flex-grow: 1; padding: 10px; overflow-y: auto; border-bottom: 1px solid #e0e0e0; background-color: #fdfdfd; min-height: 0; }
+        .message { margin-bottom: 10px; padding: 7px 10px; border-radius: 10px; line-height: 1.4; max-width: 90%; clear: both; word-wrap: break-word; font-size: 0.9rem; }
+        .user-message { background-color: #007bff; color: white; float: right; margin-left: 10%; }
+        .ai-message { background-color: #e9ecef; color: #333; float: left; margin-right: 10%; }
+        .message-sender { font-weight: bold; font-size: 0.8rem; margin-bottom: 2px; }
+        .message-content img.chat-image { max-width: 130px; max-height: 100px; border-radius: 5px; margin-top: 5px; display: block; cursor: pointer; border: 1px solid #ccc; }
+        .error-message { background-color: #ffebee; color: #c62828; border: 1px solid #ef9a9a; }
+        .ai-typing-indicator { font-style: italic; color: #555; padding: 7px 0; float:left; clear:both; font-size: 0.8rem; }
+        .clearfix::after { content: ""; clear: both; display: table; }
+
+        #inputArea { display: flex; padding: 8px; border-top: 1px solid #e0e0e0; background-color: #f9f9f9; align-items: center; flex-shrink: 0; min-height: 45px; box-sizing: border-box; }
+        #promptInput { flex-grow: 1; padding: 7px; border: 1px solid #ccc; border-radius: 5px; resize: none; margin-right:8px; font-size: 0.9rem; }
+        #sendButton { padding: 7px 10px; background-color: #28a745; color: white; border: none; border-radius: 5px; cursor: pointer; font-size: 0.9rem; }
+        #sendButton:hover { background-color: #218838; }
+        #sendButton:disabled { background-color: #aaa; }
+
+        /* --- Chat Toggle Button --- */
+        #chatToggleButton {
+            position: fixed;
+            top: 45px; 
+            right: 15px;
+            z-index: 1001; 
+            background-color: #007bff; color: white; border: none; border-radius: 50%;
+            width: 50px; height: 50px; font-size: 1.5rem; 
+            box-shadow: 0 2px 8px rgba(0,0,0,0.2); cursor: pointer;
+            transition: background-color 0.2s, transform 0.3s ease-in-out;
+            display: flex; align-items: center; justify-content: center;
+        }
+        #chatToggleButton:hover { background-color: #0056b3; }
+    </style>
+</head>
+<body>
+    <div id="appWrapper">
+        <div id="statusBar">Connecting...</div>
+        
+        <div id="drawingArea">
+            <div id="drawingCanvasContainer">
+                <canvas id="drawingCanvas" width="1200" height="800"></canvas>
+            </div>
+            <div id="canvasControls">
+                <input type="color" id="colorPicker" value="#000000" title="Color Picker">
+                <button class="color-btn" data-color="#000000" style="background-color:#000;" title="Black"></button>
+                <button class="color-btn" data-color="#FF0000" style="background-color:#F00;" title="Red"></button>
+                <button class="color-btn" data-color="#0000FF" style="background-color:#00F;" title="Blue"></button>
+                <button class="color-btn" data-color="#008000" style="background-color:#0F0;" title="Green"></button>
+                <button class="color-btn" data-color="#FFFF00" style="background-color:#FF0;" title="Yellow"></button>
+                <button class="color-btn" data-color="#FFA500" style="background-color:#FA5;" title="Orange"></button>
+                <button class="color-btn" data-color="#800080" style="background-color:#808;" title="Purple"></button>
+                <button class="color-btn" data-color="#A52A2A" style="background-color:#A52A2A;" title="Brown"></button>
+                <button id="eraserBtn" title="Eraser">✏️</button>
+                <label for="brushSize">Size:</label>
+                <input type="range" id="brushSize" min="1" max="50" value="5" title="Brush Size">
+                <button id="undoBtn" title="Undo">↩️ Undo</button>
+                <button id="clearCanvasBtn" title="Clear Canvas">🗑️ Clear</button>
+            </div>
+        </div>
+
+        <div id="chatPanel">
+            <button id="chatCloseButton" title="Close Chat">×</button>
+            <div id="chatWindow">
+                </div>
+            <div id="inputArea">
+                <textarea id="promptInput" rows="1" placeholder="Type message..."></textarea>
+                <button id="sendButton" title="Send Message">➢</button>
+            </div>
+        </div>
+
+        <button id="chatToggleButton" title="Toggle Chat">💬</button> 
+    </div>
+
+    <script>
+        // DOM Element Getters (safe to declare at top as script is at end of body)
+        const chatPanel = document.getElementById('chatPanel');
+        const chatToggleButton = document.getElementById('chatToggleButton');
+        const chatCloseButton = document.getElementById('chatCloseButton');
+        const statusBar = document.getElementById('statusBar');
+        const canvas = document.getElementById('drawingCanvas');
+        const ctx = canvas.getContext('2d');
+        const colorPicker = document.getElementById('colorPicker');
+        const brushSizeInput = document.getElementById('brushSize');
+        const clearCanvasBtn = document.getElementById('clearCanvasBtn');
+        const eraserBtn = document.getElementById('eraserBtn');
+        const colorBtns = document.querySelectorAll('.color-btn');
+        const undoBtn = document.getElementById('undoBtn');
+        // No need to get chatWindow, promptInput, sendButton here if fetched inside functions or if their event listeners are set after DOMContentLoaded
+
+        // --- Layout Adjustment ---
+        function adjustLayoutHeights() {
+            const appWrapper = document.getElementById('appWrapper'); // Ensure it's fetched if not global
+            const localStatusBar = document.getElementById('statusBar'); // Use local var or ensure global is fine
+            const localChatPanel = document.getElementById('chatPanel');
+
+            if (appWrapper) {
+                const viewportHeight = window.innerHeight;
+                appWrapper.style.height = `${viewportHeight}px`;
+
+                if (localChatPanel && localStatusBar) {
+                         localChatPanel.style.height = `${viewportHeight}px`; 
+                         localChatPanel.style.top = `0px`; 
+                         // CSS padding-top: 35px on chatPanel handles the visual offset for status bar
+                }
+            }
+        }
+
+        // --- Chat Panel Toggle ---
+        function toggleChatPanel() {
+            chatPanel.classList.toggle('open'); // chatPanel is global const
+            if (chatPanel.classList.contains('open')) {
+                chatToggleButton.innerHTML = '✕'; // chatToggleButton is global const
+                chatToggleButton.title = "Close Chat";
+            } else {
+                chatToggleButton.innerHTML = '💬'; 
+                chatToggleButton.title = "Open Chat";
+            }
+        }
+
+        chatToggleButton.addEventListener('click', toggleChatPanel);
+        chatCloseButton.addEventListener('click', toggleChatPanel); 
+
+        // --- Canvas & App Initialization ---
+        let drawing = false;
+        let currentColor = '#000000';
+        let currentBrushSize = 5; 
+        const CANVAS_BACKGROUND_COLOR = '#FFFFFF';
+        let hasDrawnThisStroke = false;
+        let activePointerId = null; 
+
+        let historyStack = [];
+        const MAX_HISTORY_STATES = 20;
+
+        function saveCanvasState() {
+            if (historyStack.length >= MAX_HISTORY_STATES) {
+                historyStack.shift(); 
+            }
+            historyStack.push(ctx.getImageData(0, 0, canvas.width, canvas.height));
+            updateUndoButtonState();
+        }
+
+        function undoLastAction() {
+            if (historyStack.length > 1) { 
+                historyStack.pop(); 
+                const previousState = historyStack[historyStack.length - 1];
+                if (previousState) {
+                    ctx.putImageData(previousState, 0, 0);
+                }
+            }
+            updateUndoButtonState();
+        }
+        
+        function updateUndoButtonState() {
+            undoBtn.disabled = historyStack.length <= 1;
+        }
+
+        function setupCanvas() { 
+            ctx.fillStyle = CANVAS_BACKGROUND_COLOR;
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            historyStack = []; 
+            saveCanvasState(); 
+            setActiveColorButton(document.querySelector('.color-btn[data-color="#000000"]'));
+            currentBrushSize = parseFloat(brushSizeInput.value);
+        }
+        
+        function clearCanvasAction() { 
+             ctx.fillStyle = CANVAS_BACKGROUND_COLOR;
+             ctx.fillRect(0, 0, canvas.width, canvas.height);
+             saveCanvasState(); 
+        }
+
+        // --- Pointer Event Drawing Logic ---
+        function getPos(e) { 
+            const rect = canvas.getBoundingClientRect();
+            const scaleX = canvas.width / rect.width;
+            const scaleY = canvas.height / rect.height;
+            return {
+                x: (e.clientX - rect.left) * scaleX,
+                y: (e.clientY - rect.top) * scaleY
+            };
+        }
+
+        function handlePointerDown(e) {
+            if (e.button > 0 && e.pointerType === 'mouse') return;
+            if (activePointerId !== null && activePointerId !== e.pointerId && e.pointerId !== undefined) return; // Check e.pointerId defined
+            e.preventDefault(); 
+            try {
+                // Check if e.pointerId is valid before capturing
+                if (typeof e.pointerId === 'number') { // pointerId is a number
+                    canvas.setPointerCapture(e.pointerId);
+                    activePointerId = e.pointerId;
+                }
+            } catch (err) { console.warn("Pointer capture failed:", err); }
+            drawing = true;
+            hasDrawnThisStroke = false; 
+            const pos = getPos(e);
+            ctx.beginPath();
+            ctx.moveTo(pos.x, pos.y);
+        }
+
+        function handlePointerMove(e) {
+            if (!drawing || (activePointerId !== null && activePointerId !== e.pointerId && e.pointerId !== undefined)) {
+                return;
+            }
+            e.preventDefault();
+            hasDrawnThisStroke = true;
+            const pos = getPos(e);
+            let pressureFactor;
+            if (e.pointerType === 'pen') {
+                pressureFactor = e.pressure > 0.02 ? e.pressure : 0.02; 
+            } else if (e.pointerType === 'touch' && e.pressure > 0) { 
+                pressureFactor = e.pressure;
+            } else if (e.pointerType === 'touch') { 
+                pressureFactor = 0.7; 
+            } else { 
+                pressureFactor = 0.5; 
+            }
+            const baseLineWidth = parseFloat(currentBrushSize);
+            let dynamicLineWidth = baseLineWidth * pressureFactor;
+            dynamicLineWidth = Math.max(0.5, Math.min(dynamicLineWidth, baseLineWidth * 1.75)); 
+            ctx.lineWidth = dynamicLineWidth;
+            ctx.strokeStyle = currentColor;
+            ctx.lineCap = 'round'; 
+            ctx.lineJoin = 'round'; 
+            ctx.lineTo(pos.x, pos.y);
+            ctx.stroke(); 
+            ctx.beginPath(); 
+            ctx.moveTo(pos.x, pos.y);
+        }
+
+        function handlePointerUpOrCancel(e) {
+            if (activePointerId !== null && activePointerId !== e.pointerId && e.type !== 'lostpointercapture' && e.pointerId !== undefined) {
+                return;
+            }
+            if (drawing) { 
+                drawing = false; 
+                if (hasDrawnThisStroke) {
+                    ctx.closePath(); 
+                    saveCanvasState(); 
+                }
+                hasDrawnThisStroke = false;
+            }
+            if ((activePointerId === e.pointerId || e.type === 'lostpointercapture') && typeof e.pointerId === 'number') {
+                if (canvas.hasPointerCapture(e.pointerId)) {
+                    try { canvas.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+                }
+                if(activePointerId === e.pointerId) activePointerId = null; // Clear only if it's the one we were tracking by ID
+            } else if (e.type === 'lostpointercapture' && activePointerId !== null) {
+                // If lostpointercapture doesn't provide the pointerId reliably or it's different
+                activePointerId = null; // Assume current drawing sequence is over
+            }
+        }
+
+        canvas.addEventListener('pointerdown', handlePointerDown);
+        canvas.addEventListener('pointermove', handlePointerMove);
+        canvas.addEventListener('pointerup', handlePointerUpOrCancel);
+        canvas.addEventListener('pointerout', (e) => {
+             if (drawing && activePointerId === e.pointerId && typeof e.pointerId === 'number') { 
+                 handlePointerUpOrCancel(e); 
+             }
+        });
+        canvas.addEventListener('pointercancel', handlePointerUpOrCancel); 
+        canvas.addEventListener('lostpointercapture', handlePointerUpOrCancel); 
+
+        // --- Canvas Controls Event Listeners ---
+        colorPicker.addEventListener('input', (e) => {
+            currentColor = e.target.value;
+            ctx.globalCompositeOperation = 'source-over'; 
+            setActiveColorButton(null);
+        });
+        colorBtns.forEach(btn => {
+            btn.addEventListener('click', () => {
+                currentColor = btn.dataset.color;
+                ctx.globalCompositeOperation = 'source-over';
+                setActiveColorButton(btn);
+            });
+        });
+        eraserBtn.addEventListener('click', () => {
+            currentColor = CANVAS_BACKGROUND_COLOR; 
+            setActiveColorButton(eraserBtn);
+        });
+        function setActiveColorButton(activeBtn) {
+            document.querySelectorAll('#canvasControls button.color-btn, #canvasControls #eraserBtn').forEach(b => b.classList.remove('active'));
+            if (activeBtn) activeBtn.classList.add('active');
+        }
+        brushSizeInput.addEventListener('input', (e) => currentBrushSize = parseFloat(e.target.value));
+        clearCanvasBtn.addEventListener('click', clearCanvasAction);
+        undoBtn.addEventListener('click', undoLastAction);
+
+        // --- Socket.IO and Chat Logic ---
+        const socket = io({ autoConnect: false }); // socket was re-declared, ensure it's top-level or passed
+        let currentAIMessageElement = null; 
+
+        socket.on('connect', () => { document.getElementById('statusBar').textContent = 'Connected!'; document.getElementById('statusBar').style.backgroundColor = '#28a745'; document.getElementById('sendButton').disabled = false; });
+        socket.on('disconnect', () => { document.getElementById('statusBar').textContent = 'Disconnected. Reconnecting...'; document.getElementById('statusBar').style.backgroundColor = '#dc3545'; document.getElementById('sendButton').disabled = true; });
+        socket.on('status', (data) => { document.getElementById('statusBar').textContent = data.message; });
+        socket.on('ai_thinking', () => { document.getElementById('sendButton').disabled = true; addTypingIndicator(); });
+        
+        // --- MODIFICATION START: New Socket Event Handlers for Image and Model Responses ---
+        socket.on('image_response', (data) => {
+            removeTypingIndicator();
+            if (data && data.image_url) {
+                // This function is defined below in the "UI Helper Functions" section
+                addLinkMessageToChat('AI', 'ai-message', 'Generated Image - Click to view', data.image_url);
+            }
+        });
+
+        socket.on('model_response', (data) => {
+            removeTypingIndicator();
+            if (data && data.model_url) {
+                 // This function is defined below in the "UI Helper Functions" section
+                addLinkMessageToChat('AI', 'ai-message', 'Generated 3D Model - Click to view/download', data.model_url);
+            }
+        });
+        // --- MODIFICATION END ---
+        
+        socket.on('ai_partial_response', (data) => {
+            removeTypingIndicator();
+            if (!currentAIMessageElement) {
+                currentAIMessageElement = createMessageElement('AI', 'ai-message');
+                document.getElementById('chatWindow').appendChild(currentAIMessageElement); 
+                appendClearfix(document.getElementById('chatWindow'));
+            }
+            currentAIMessageElement.querySelector('.message-content').textContent += data.text;
+            document.getElementById('chatWindow').scrollTop = document.getElementById('chatWindow').scrollHeight;
+        });
+        socket.on('ai_full_response_done', (data) => {
+            removeTypingIndicator();
+            if (currentAIMessageElement && !currentAIMessageElement.querySelector('.message-content').textContent && (!data || data.final_text === "")) {
+                 currentAIMessageElement.querySelector('.message-content').textContent = "[AI response was empty]";
+            }
+            currentAIMessageElement = null;
+            document.getElementById('sendButton').disabled = false;
+            document.getElementById('promptInput').focus(); 
+            document.getElementById('chatWindow').scrollTop = document.getElementById('chatWindow').scrollHeight;
+        });
+        socket.on('error_response', (data) => {
+            removeTypingIndicator();
+            const errorElement = createMessageElement('Error', 'error-message', data.error); // Directly pass error text
+            document.getElementById('chatWindow').appendChild(errorElement); 
+            appendClearfix(document.getElementById('chatWindow'));
+            document.getElementById('sendButton').disabled = false;
+            document.getElementById('chatWindow').scrollTop = document.getElementById('chatWindow').scrollHeight;
+        });
+        
+        // --- UI Helper Functions for Chat ---
+        function createMessageElement(sender, typeClass, textContent = '') {
+            const div = document.createElement('div'); div.classList.add('message', typeClass);
+            const senderDiv = document.createElement('div'); senderDiv.classList.add('message-sender'); senderDiv.textContent = sender;
+            const contentDiv = document.createElement('div'); contentDiv.classList.add('message-content');
+            if (textContent) contentDiv.textContent = textContent;
+            div.appendChild(senderDiv); div.appendChild(contentDiv);
+            return div;
+        }
+
+        // --- MODIFICATION START: New Helper Function to Add a Message with a Link ---
+        function addLinkMessageToChat(sender, typeClass, labelText, url) {
+            const messageElement = createMessageElement(sender, typeClass); // Reuse the element creator
+            const contentDiv = messageElement.querySelector('.message-content');
+            
+            // Create the anchor element for the link
+            const link = document.createElement('a');
+            link.href = url;
+            link.textContent = labelText;
+            link.target = "_blank"; // Open in a new tab for safety and convenience
+            link.rel = "noopener noreferrer";
+            link.style.color = '#0056b3'; // Make link color more visible on the gray AI message background
+            link.style.textDecoration = 'underline';
+
+            contentDiv.appendChild(link); // Add the link to the message content area
+
+            const chatWindow = document.getElementById('chatWindow');
+            chatWindow.appendChild(messageElement);
+            appendClearfix(chatWindow);
+            chatWindow.scrollTop = chatWindow.scrollHeight; // Scroll to the new message
+        }
+        // --- MODIFICATION END ---
+
+        function appendClearfix(element) { const clearfix = document.createElement('div'); clearfix.classList.add('clearfix'); element.appendChild(clearfix); }
+        function addUserMessageToChat(prompt, canvasBase64Data) {
+            const messageElement = createMessageElement('You', 'user-message');
+            const contentDiv = messageElement.querySelector('.message-content');
+            const localChatWindow = document.getElementById('chatWindow'); 
+            if (prompt) { contentDiv.appendChild(document.createTextNode(prompt)); if (canvasBase64Data) contentDiv.appendChild(document.createElement('br'));}
+            if (canvasBase64Data) {
+                const img = document.createElement('img'); img.src = `data:image/png;base64,${canvasBase64Data.data}`;
+                img.classList.add('chat-image'); img.alt = canvasBase64Data.name || "User drawing";
+                img.onclick = () => { const newTab = window.open(); newTab.document.write(`<img src="${img.src}" style="max-width:100%; max-height:100vh; background: #eee;">`); newTab.document.close(); };
+                contentDiv.appendChild(img);
+            }
+            localChatWindow.appendChild(messageElement); 
+            appendClearfix(localChatWindow); 
+            localChatWindow.scrollTop = localChatWindow.scrollHeight;
+        }
+        let typingIndicatorElement = null;
+        function addTypingIndicator() {
+            if (typingIndicatorElement) return;
+            const localChatWindow = document.getElementById('chatWindow');
+            typingIndicatorElement = document.createElement('div'); typingIndicatorElement.classList.add('ai-typing-indicator');
+            typingIndicatorElement.textContent = 'AI is thinking...'; 
+            localChatWindow.appendChild(typingIndicatorElement); 
+            localChatWindow.scrollTop = localChatWindow.scrollHeight;
+        }
+        function removeTypingIndicator() { 
+            if (typingIndicatorElement) { 
+                typingIndicatorElement.remove(); 
+                typingIndicatorElement = null; 
+            } 
+        }
+
+        // --- Sending Message & Initializations ---
+        async function sendMessage() {
+            const localPromptInput = document.getElementById('promptInput');
+            const localSendButton = document.getElementById('sendButton');
+            const promptText = localPromptInput.value.trim();
+            const canvasDataURL = canvas.toDataURL('image/png'); 
+            const base64CanvasImage = canvasDataURL.split(',')[1];
+            
+            if (!promptText && !canvasDataURL) { // Prevent sending empty messages if needed
+                alert("Please type a prompt or draw something.");
+                return;
+            }
+            localSendButton.disabled = true;
+            addUserMessageToChat(promptText, { data: base64CanvasImage, name: "drawing.png" });
+            socket.emit('chat_message', { prompt: promptText, images: [base64CanvasImage] });
+            localPromptInput.value = ''; localPromptInput.focus();
+        }
+        
+        document.addEventListener('DOMContentLoaded', () => {
+            adjustLayoutHeights();
+            setupCanvas(); 
+            // Connect socket after DOM is ready and initial setup is done
+            socket.connect(); 
+            
+            // Ensure event listeners for sendButton and promptInput are set up after elements are in DOM
+            document.getElementById('sendButton').addEventListener('click', sendMessage);
+            document.getElementById('promptInput').addEventListener('keypress', function(event) { 
+                if (event.key === 'Enter' && !event.shiftKey) { 
+                    event.preventDefault(); 
+                    sendMessage(); 
+                } 
+            });
+        });
+        window.addEventListener('resize', adjustLayoutHeights);
+        window.addEventListener('orientationchange', adjustLayoutHeights);
+
+    </script>
+</body>
+</html>
